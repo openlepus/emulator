@@ -29,11 +29,11 @@ jobs:
       - name: Check the version and release ancestry
         id: version
         run: |
-          version=$(cat VERSION)
-          [[ "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            test "$version" = "$GITHUB_REF_NAME"
             git merge-base --is-ancestor HEAD refs/remotes/origin/main
+            version=$(python3 tools/version.py --check-tag "$GITHUB_REF_NAME")
+          else
+            version=$(python3 tools/version.py)
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -59,7 +59,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref_type != 'tag'
         with:
-          key: mt7986-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.host.outputs.digest }}-${{ hashFiles('tools/build.py', 'sources/qemu.sha256', 'patches/mediatek/*.patch') }}
+          key: mt7986-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.host.outputs.digest }}-${{ hashFiles('tools/build.py', 'sources/*.sha256', 'patches/**/*.patch') }}
           path: |
             build/bpi-r3/qemu-system-aarch64
             build/bpi-r3/qemu-system-aarch64.sha256
@@ -109,10 +109,45 @@ jobs:
           python3 tools/run.py inspect bpi-r3
           python3 -m unittest discover -s tests -p test_board.py -v
           python3 -m unittest discover -s tests -p test_storage.py -v
+          python3 -m unittest discover -s tests -p test_qmp.py -v
+
+  source:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      CC: clang-18
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bpi-r3-candidate
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            clang-18 libglib2.0-dev libslirp-dev libfdt-dev zlib1g-dev ninja-build python3-venv pkg-config
+      - name: Rebuild from the corresponding source without downloading inputs
+        env:
+          PIP_NO_INDEX: '1'
+          GIT_ALLOW_PROTOCOL: file
+        run: |
+          sha256sum --check SHA256SUMS
+          tar -xzf "openlepus-emulator-$VERSION-source.tar.gz"
+          cd "openlepus-emulator-$VERSION"
+          grep -Fx "commit=$GITHUB_SHA" BUILD-INFO
+          grep -Fx "tag=$VERSION" BUILD-INFO
+          (cd sources/vendor && sha256sum --check ../bundle.sha256)
+          mkdir "$RUNNER_TEMP/no-download"
+          ln -s /usr/bin/false "$RUNNER_TEMP/no-download/curl"
+          ln -s /usr/bin/false "$RUNNER_TEMP/no-download/wget"
+          export PATH="$RUNNER_TEMP/no-download:$PATH"
+          JOBS=$(nproc) python3 tools/build.py bpi-r3
+          python3 -m unittest discover -s tests -v
 
   publish:
     if: github.repository == 'openlepus/emulator' && github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [verify, runtime]
+    needs: [verify, runtime, source]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -128,7 +163,11 @@ jobs:
         run: |
           test "$VERSION" = "$GITHUB_REF_NAME"
           sha256sum --check SHA256SUMS
-          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$VERSION" "${flags[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "OpenLepus Emulator $VERSION" --generate-notes \
             --notes "Virtual BPI-R3 for Linux x86-64 (Ubuntu 24.04). Download the runtime, matching source and SHA256SUMS below. Guest firmware is separate." \
             "openlepus-emulator-$VERSION-linux-x86_64.tar.gz" \

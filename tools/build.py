@@ -18,7 +18,10 @@ from typing import NamedTuple
 
 REPO = Path(__file__).resolve().parents[1]
 MANIFEST = REPO / "sources/qemu.sha256"
+BUNDLE = REPO / "sources/bundle.sha256"
+VENDOR = REPO / "sources/vendor"
 PATCHES = (
+    REPO / "patches/qemu/no-guest-firmware.patch",
     REPO / "patches/mediatek/mt7986-sd.patch",
     REPO / "patches/mediatek/mt7986-storage-mux.patch",
 )
@@ -34,7 +37,7 @@ BINARY = "qemu-system-aarch64"
 
 class Source(NamedTuple):
     name: str
-    url: str
+    url: str | None
     digest: str
     archive: Path
 
@@ -56,6 +59,20 @@ def sources(cache: Path) -> list[Source]:
     return result
 
 
+def bundled_sources() -> list[Source]:
+    """Use only the reviewed offline inputs, even if a file is missing or corrupt."""
+    lines = BUNDLE.read_text(encoding="ascii").splitlines()
+    result = []
+    for original, line in zip(sources(VENDOR), lines, strict=True):
+        path = original.archive
+        if original.name in ("qemu", "router-emulator"):
+            path = path.with_suffix("")  # filtered tar, compressed by the outer archive
+        if not re.fullmatch(r"[a-f0-9]{64}  " + re.escape(path.name), line):
+            raise ValueError(f"Invalid bundled source for {original.name}")
+        result.append(Source(original.name, None, line[:64], path))
+    return result
+
+
 def sha256(path: Path) -> str:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Expected a regular file at {path}")
@@ -68,7 +85,7 @@ def sha256(path: Path) -> str:
 
 def fetch(source: Source, stage: Path) -> None:
     archive = source.archive
-    if archive.exists() or archive.is_symlink():
+    if source.url is None or archive.exists() or archive.is_symlink():
         candidate = archive
     else:
         candidate = stage / "download"
@@ -85,7 +102,7 @@ def fetch(source: Source, stage: Path) -> None:
 def fingerprint() -> str:
     compiler = os.environ.get("CC") or "cc"
     inputs = {
-        "files": [sha256(path) for path in (Path(__file__), MANIFEST, *PATCHES)],
+        "files": [sha256(path) for path in (Path(__file__), MANIFEST, BUNDLE, *PATCHES)],
         "compiler": compiler,
         "version": subprocess.check_output([compiler, "--version"], text=True),
         "flags": [os.environ.get(key) for key in ("CFLAGS", "CPPFLAGS", "LDFLAGS")],
@@ -112,7 +129,7 @@ def compile_qemu(stage: Path, inputs: list[Source], jobs: int) -> Path:
         dest = parent / source.name
         dest.mkdir(parents=True, exist_ok=True)
         subprocess.run(
-            ["tar", "-xzf", source.archive, "--strip-components=1", "-C", dest], check=True
+            ["tar", "-xf", source.archive, "--strip-components=1", "-C", dest], check=True
         )
         if source.name.startswith("berkeley-"):
             rules = src / "subprojects/packagefiles" / source.name
@@ -141,7 +158,7 @@ def compile_qemu(stage: Path, inputs: list[Source], jobs: int) -> Path:
             "--without-default-features", "--without-default-devices",
             "--with-devices-aarch64=mt7986", "--enable-tcg", "--enable-slirp",
             "--enable-fdt=system", "--disable-docs", "--disable-werror",
-            "--disable-debug-info", "--disable-tools",
+            "--disable-debug-info", "--disable-tools", "--disable-install-blobs",
         ],
         cwd=out, env=env, check=True,
     )
@@ -163,7 +180,7 @@ def build(root: Path, jobs: int) -> None:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stage = Path(tmp)
         key = fingerprint()
-        inputs = sources(cache)
+        inputs = bundled_sources() if VENDOR.exists() else sources(cache)
         for source in inputs:
             fetch(source, stage)
         if (exe.is_file() and not exe.is_symlink() and os.access(exe, os.X_OK)

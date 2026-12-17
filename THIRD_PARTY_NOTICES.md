@@ -17,7 +17,13 @@ The [source manifest](sources/qemu.sha256) records the exact archive SHA-256 dig
 
 ## Local changes
 
-The first patch adds the BPI-R3 SD boot layout and connects a QEMU SD card to MSDC0. The second changes how MT7986 selects the boot source when both buses are populated. Both modify GPL-2.0-or-later Filogic files. The board profile uses factual pin assignments from the [Linux device tree](https://github.com/torvalds/linux/blob/v6.18/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3.dts).
+The first Filogic patch adds the BPI-R3 SD boot layout, connects a QEMU SD card to MSDC0 and stops boot on a failed MMC payload read. The second changes how MT7986 selects the boot source when both buses are populated. Both modify GPL-2.0-or-later Filogic files. The board profile uses factual pin assignments from the [Linux device tree](https://github.com/torvalds/linux/blob/v6.18/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3.dts).
+
+The [standalone build patch](patches/qemu/no-guest-firmware.patch) skips QEMU's guest firmware and graphical keymap targets. The [distribution lock](sources/bundle.sha256) identifies the following inputs in the corresponding source, prepared by OpenLepus contributors on 2026-12-18.
+
+- QEMU retains its build sources, scripts, notices, offline Python wheels and UI assets. The archive omits `pc-bios`, test data, sample disk images, selected disk test outputs and prebuilt Linux user-mode vDSOs.
+- router-emulator retains the upstream README, license and numbered QEMU patch series, including author headers. Its tools and firmware files are omitted.
+- keycodemapdb, SoftFloat and TestFloat remain byte-for-byte copies of their upstream archives.
 
 ## Before distribution
 

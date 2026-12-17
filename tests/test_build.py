@@ -28,7 +28,7 @@ class Build(unittest.TestCase):
         (self.repo / "tools").mkdir()
         shutil.copy2(ROOT / "tools/build.py", self.repo / "tools/build.py")
         for name in ("sources", "patches"):
-            shutil.copytree(ROOT / name, self.repo / name)
+            shutil.copytree(ROOT / name, self.repo / name, ignore=shutil.ignore_patterns("vendor"))
         self.lock = self.repo / "sources/qemu.sha256"
         self.pins = self.lock.read_text()
         self.output = self.repo / "output/bpi-r3"
@@ -75,6 +75,15 @@ shutil.copyfile(root / 'download', sys.argv[sys.argv.index('-o') + 1])
         ]:
             self.lock.write_text("\n".join(invalid) + "\n")
             self.assertIn("Invalid source", self.invoke("bpi-r3", ok=False).stderr)
+        self.assertFalse((self.repo / "fetches").exists())
+
+    def test_bundled_sources_never_fall_back_to_downloads(self):
+        vendor = self.repo / "sources/vendor"
+        vendor.mkdir()
+        first = (self.repo / "sources/bundle.sha256").read_text().splitlines()[0].split()[1]
+        self.assertIn(first, self.invoke("bpi-r3", ok=False).stderr)
+        (vendor / first).write_bytes(b"corrupt")
+        self.assertIn("Checksum failed", self.invoke("bpi-r3", ok=False).stderr)
         self.assertFalse((self.repo / "fetches").exists())
 
     def test_failed_download_is_not_cached(self):

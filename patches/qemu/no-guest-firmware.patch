@@ -1,0 +1,21 @@
+Subject: [PATCH] meson: skip guest firmware for the standalone Filogic build
+SPDX-License-Identifier: GPL-2.0-or-later
+Modified by OpenLepus contributors on 2026-12-18 for QEMU 10.1.0.
+The board boots caller-supplied media. Keep the build independent of
+pc-bios files even when Meson finds bzip2 on the host.
+
+diff --git a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -4606,7 +4606,10 @@ endif
+ 
+ subdir('scripts')
+ subdir('tools')
+-subdir('pc-bios')
++# OpenLepus 2026-12-18: no guest firmware or graphical keymaps.
++unpack_edk2_blobs = false
++roms = []
++keymap_targets = []
+ subdir('docs')
+ # Tests are disabled on emscripten because they rely on host features that aren't
+ # supported by emscripten (e.g. fork and unix socket).

@@ -8,7 +8,7 @@ Build and test a virtual Banana Pi BPI-R3 on Linux x86-64. The board combines QE
 
 ## Release artifacts
 
-Each [published version](https://github.com/openlepus/emulator/releases) pairs the Linux x86-64 runtime with matching source and SHA-256 checksums. See [installation and verification](docs/releases.md). OpenLepus OS may adopt a version only after publication. Development builds and CI artifacts are for emulator validation.
+Releases follow [Semantic Versioning](docs/releases.md#semantic-versioning). Each [published version](https://github.com/openlepus/emulator/releases) pairs the Linux x86-64 runtime with matching source and SHA-256 checksums. See [installation and verification](docs/releases.md). OpenLepus OS may adopt a version only after publication. Development builds and CI artifacts are for emulator validation.
 
 ## Build and test
 

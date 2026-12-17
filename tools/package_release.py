@@ -16,9 +16,10 @@ import tarfile
 import tempfile
 
 if __package__:
-    from . import build
+    from . import build, version
 else:
     import build
+    import version
 
 
 PLATFORM = "linux-x86_64"
@@ -44,7 +45,7 @@ def project_files(commit: str) -> Files:
         if (
             kind != "blob" or mode not in ("100644", "100755")
             or path.is_absolute() or {"..", ".git", ".local", ".ssh"} & set(path.parts)
-            or path.parts[0] in ("build", "dist", "BUILD-INFO")
+            or path.parts[0] in ("build", "dist", "BUILD-INFO") or path.is_relative_to("sources/vendor")
             or path.name.startswith(".env")
             or path.suffix in (".img", ".qcow2", ".raw", ".log", ".pem", ".key")
         ):
@@ -55,8 +56,8 @@ def project_files(commit: str) -> Files:
         files[name] = (int(mode, 8) & 0o777, data)
     required = {
         "VERSION", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "boards/bpi-r3/board.json",
-        "tools/build.py", "tools/package_release.py", "tools/run.py", "tools/qmp.py",
-        *(str(path.relative_to(build.REPO)) for path in (build.MANIFEST, *build.PATCHES)),
+        "tools/build.py", "tools/package_release.py", "tools/version.py", "tools/run.py", "tools/qmp.py",
+        *(str(path.relative_to(build.REPO)) for path in (build.MANIFEST, build.BUNDLE, *build.PATCHES)),
     }
     if missing := sorted(required - files.keys()):
         raise ValueError(f"Missing tracked release files: {', '.join(missing)}")
@@ -69,26 +70,48 @@ def regular_bytes(path: Path) -> bytes:
     return path.read_bytes()
 
 
+def include_source(project: str, name: str) -> bool:
+    """Paths relative to the pinned archive root, reviewed with each lock update."""
+    if project == "router-emulator":
+        return name in ("LICENSE", "README.md") or bool(re.fullmatch(r"qemu-patches/[^/]+\.patch", name))
+    return not (
+        name.split("/", 1)[0] == "pc-bios"
+        or name.startswith(("tests/data/", "tests/qemu-iotests/sample_images/"))
+        or (name.startswith("linux-user/") and name.endswith(".so"))
+        or (name.startswith("tests/qemu-iotests/") and name.endswith((".qcow2", ".raw")))
+    )
+
+
+def prepare_source(source: build.Source, common: Files) -> bytes:
+    data = regular_bytes(source.archive)
+    if hashlib.sha256(data).hexdigest() != source.digest:
+        raise ValueError(f"Checksum failed for {source.archive.name}")
+    filtered = io.BytesIO()
+    with (tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive,
+          tarfile.open(fileobj=filtered, mode="w", format=tarfile.GNU_FORMAT) as output):
+        for member in archive:
+            name = member.name.partition("/")[2]
+            if member.isfile() and re.fullmatch(r"(COPYING|LICENSE|NOTICE)(\.[A-Za-z0-9_-]+)?", name):
+                with archive.extractfile(member) as notice:
+                    common[f"LICENSES/{source.name}/{name}"] = (0o644, notice.read())
+            if source.name in ("qemu", "router-emulator") and include_source(source.name, name):
+                if member.isfile():
+                    with archive.extractfile(member) as stream:
+                        output.addfile(member, stream)
+                else:
+                    output.addfile(member)
+    return filtered.getvalue() if source.name in ("qemu", "router-emulator") else data
+
+
 def source_files(cache: Path, common: Files) -> Files:
-    """Preserve the exact upstream archives and copy their notices into both bundles."""
+    """Verify the upstream and distribution locks independently before packaging."""
     files = {}
-    checksums = []
-    for source in build.sources(cache):
-        data = regular_bytes(source.archive)
-        if hashlib.sha256(data).hexdigest() != source.digest:
-            raise ValueError(f"Checksum failed for {source.archive.name}")
-        files[f"{BOARD}/sources/{source.archive.name}"] = (0o644, data)
-        checksums.append(f"{source.digest}  {source.archive.name}\n")
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-            for member in archive:
-                path = PurePosixPath(member.name)
-                if len(path.parts) == 2 and member.isfile() and re.fullmatch(
-                    r"(COPYING|LICENSE|NOTICE)(\.[A-Za-z0-9_-]+)?", path.name
-                ):
-                    name = f"LICENSES/{source.name}/{path.name}"
-                    with archive.extractfile(member) as notice:
-                        common[name] = (0o644, notice.read())
-    files[f"{BOARD}/sources/SHA256SUMS"] = (0o644, "".join(checksums).encode())
+    inputs = build.bundled_sources() if build.VENDOR.exists() else build.sources(cache)
+    for source, bundled in zip(inputs, build.bundled_sources(), strict=True):
+        data = prepare_source(source, common)
+        if hashlib.sha256(data).hexdigest() != bundled.digest:
+            raise ValueError(f"Bundled checksum failed for {bundled.archive.name}")
+        files[str(bundled.archive.relative_to(build.REPO))] = (0o644, data)
     return files
 
 
@@ -121,13 +144,11 @@ def write_archive(target: Path, prefix: str, files: Files) -> None:
 
 
 def package(tag: str, output: Path) -> None:
-    if not re.fullmatch(r"v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", tag):
-        raise ValueError("Invalid release tag. Expected vMAJOR.MINOR.PATCH")
     if Path.cwd() != build.REPO:
         raise ValueError("Run from the root of the emulator checkout")
     commit = revision()
     common = project_files(commit)
-    if common["VERSION"][1].decode("ascii").strip() != tag:
+    if version.release_tag(common["VERSION"][1].decode("ascii")) != tag:
         raise ValueError("Invalid release tag. Expected the version recorded in VERSION")
     root = (build.REPO / (os.environ.get("OPENLEPUS_BUILD_DIR") or "build") / "bpi-r3").resolve()
     with (root / ".lock").open("a") as lock:
