@@ -1,18 +1,40 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import json
+import signal
 import socket
 import stat
 import struct
 import subprocess
 import time
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from unittest.mock import DEFAULT, patch
 
 from board_lab import PORTS, RUN, device_types, media, monitor, read_word, run_vm, sandbox
+from tools import run
 
 
 def cli(*args, check=True):
     return subprocess.run([*RUN, *args], check=check, capture_output=True, text=True, timeout=5)
+
+
+@contextmanager
+def connect(sockets, name):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(3)
+        peer.connect(str(sockets / f"{name}.sock"))
+        yield peer
+
+
+def broadcast(peer, source, marker):
+    frame = bytearray(60)
+    frame[:6] = b"\xff" * 6
+    frame[6], frame[11] = 0x02, PORTS.index(source) + 1
+    frame[12:14] = b"\x88\xb5"  # Local experimental EtherType
+    frame[14] = marker
+    packet = struct.pack(">I", len(frame)) + frame
+    peer.sendall(packet)
+    return packet
 
 
 class BoardTests(unittest.TestCase):
@@ -46,6 +68,36 @@ class BoardTests(unittest.TestCase):
                 result = cli("bpi-r3", *args, check=False)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertNotIn("BPI-R3 socket directory", result.stderr)
+
+    def test_cancellation_during_startup_cleans_up_the_vm_and_sockets(self):
+        directory = sandbox(self)
+        sockets = directory / "sockets"
+        args = ["--boot", "sd", "--sd", str(media(directory, "sd")), "--socket-dir", str(sockets)]
+        original = signal.getsignal(signal.SIGTERM)
+
+        def cancel(*args, **kwargs):
+            # Deliver SIGTERM at an exact point in startup without timing sleeps.
+            handler = signal.getsignal(signal.SIGTERM)
+            self.assertIsNot(handler, original)
+            handler(signal.SIGTERM, None)
+            return DEFAULT
+
+        with patch("tools.run.subprocess.Popen") as popen, patch("tools.run.print") as announce:
+            announce.side_effect = cancel
+            self.assertNotEqual(run.launch(args), 0)
+            popen.assert_not_called()
+            self.assertFalse(sockets.exists())
+            self.assertIs(signal.getsignal(signal.SIGTERM), original)
+
+            announce.side_effect = None
+            popen.side_effect = cancel
+            vm = popen.return_value.__enter__.return_value
+            vm.wait.return_value = -signal.SIGTERM
+            self.assertEqual(run.launch(args), -signal.SIGTERM)
+            vm.terminate.assert_called_once_with()
+            vm.wait.assert_called_once_with(timeout=3)
+            self.assertFalse(sockets.exists())
+            self.assertIs(signal.getsignal(signal.SIGTERM), original)
 
     def test_board_devices_and_controls(self):
         directory = sandbox(self)
@@ -110,39 +162,53 @@ class BoardTests(unittest.TestCase):
             control("pause")
             self.assertEqual(control("status")["status"], "paused")
 
+    def expect_frame(self, receiver, packet, name):
+        received = bytearray()
+        while len(received) < len(packet):
+            chunk = receiver.recv(len(packet) - len(received))
+            self.assertTrue(chunk, f"{name} disconnected")
+            received.extend(chunk)
+        self.assertEqual(received, packet, name)
+
+    def test_lan_forwarding_survives_unplugged_wan_controls_and_reconnection(self):
+        directory = sandbox(self)
+        args = ["--boot", "sd", "--sd", media(directory, "sd")]
+        with (
+            run_vm(directory, args) as (sockets, uart, _),
+            connect(sockets, "lan0") as lan0,
+            connect(sockets, "lan1") as lan1,
+        ):
+            cli("control", sockets, "resume")
+            uart("S")
+            for cycle in range(2):
+                # The WAN stream has no peer on first launch or after unplugging.
+                for up in [False, True]:
+                    cli("control", sockets, "link", "wan", "up" if up else "down")
+                    packet = broadcast(lan0, "lan0", cycle * 2 + int(up))
+                    self.expect_frame(lan1, packet, "lan1")
+                with connect(sockets, "wan") as wan:
+                    packet = broadcast(wan, "wan", cycle)
+                    self.expect_frame(lan0, packet, "lan0")
+                    self.expect_frame(lan1, packet, "lan1")
+                    packet = broadcast(lan1, "lan1", cycle)
+                    self.expect_frame(wan, packet, "wan")
+                    self.expect_frame(lan0, packet, "lan0")
+
     def test_isolated_ports_forward_frames_and_honor_link_state(self):
         # Exercise the switch before any guest configures VLANs.
         directory = sandbox(self)
         args = ["--boot", "sd", "--sd", media(directory, "sd")]
         with run_vm(directory, args) as (sockets, uart, _), ExitStack() as stack:
-            peers = []
-            for name in PORTS:
-                peer = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
-                peer.settimeout(3)
-                peer.connect(str(sockets / f"{name}.sock"))
-                peers.append(peer)
-            with monitor(sockets) as send:
-                send("cont")
-                uart("S")
-                for source, peer in enumerate(peers):
-                    target = (source + 1) % len(peers)
-                    for up in [False, True]:
-                        send("set_link", {"name": PORTS[target], "up": up})
-                        frame = bytearray(60)
-                        frame[:6] = b"\xff" * 6  # Broadcast destination
-                        frame[6], frame[11] = 0x02, source + 1
-                        frame[12:14] = b"\x88\xb5"  # Local experimental EtherType
-                        frame[14] = int(up)
-                        packet = struct.pack(">I", len(frame)) + frame
-                        peer.sendall(packet)
-                        # On reconnection the first frame must be the new one.
-                        # A queued frame from the down state has a different byte.
-                        for i, receiver in enumerate(peers):
-                            if i == source or (not up and i == target):
-                                continue
-                            received = bytearray()
-                            while len(received) < len(packet):
-                                chunk = receiver.recv(len(packet) - len(received))
-                                self.assertTrue(chunk, f"{PORTS[i]} disconnected")
-                                received.extend(chunk)
-                            self.assertEqual(received, packet, PORTS[i])
+            peers = {name: stack.enter_context(connect(sockets, name)) for name in PORTS}
+            cli("control", sockets, "resume")
+            uart("S")
+            for index, source in enumerate(PORTS):
+                target = PORTS[(index + 1) % len(PORTS)]
+                for up in [False, True]:
+                    cli("control", sockets, "link", target, "up" if up else "down")
+                    packet = broadcast(peers[source], source, int(up))
+                    # On reconnection the first frame must be the new one.
+                    # A queued frame from the down state has a different byte.
+                    for name, receiver in peers.items():
+                        if name != source and (up or name != target):
+                            self.expect_frame(receiver, packet, name)

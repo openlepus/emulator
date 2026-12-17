@@ -32,3 +32,26 @@ class Monitor(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Unexpected QMP reply"):
                 with monitor("unused"):
                     self.fail("Unexpected response was accepted")
+
+    def test_fragments_share_a_single_reply_deadline(self):
+        class Fragmented(BytesIO):
+            elapsed = 0
+
+            def read1(self, size):
+                self.elapsed += 0.04
+                return super().read1(min(size, 12))
+
+        incoming = Fragmented(
+            b'{"QMP":{}}\n'
+            b'{"return":{},"id":1}\n'
+            b'{"return":{"status":"paused"},"id":2}\n'
+        )
+        with (
+            patch("tools.qmp.socket.socket") as factory,
+            patch("tools.qmp.monotonic", lambda: incoming.elapsed),
+        ):
+            client = factory.return_value.__enter__.return_value
+            client.makefile.return_value = incoming
+            with monitor("unused", timeout=0.1) as send:
+                with self.assertRaisesRegex(TimeoutError, "QMP timed out"):
+                    send("query-status")

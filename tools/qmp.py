@@ -15,19 +15,27 @@ def monitor(directory: str | Path, timeout: float = 10):
         client.settimeout(timeout)
         client.connect(str(Path(directory) / "qmp.sock"))
         with client.makefile("rb") as stream:
+            pending = bytearray()
+
             def receive():
                 # The switch can signal a link change as the client connects.
-                # Keep one deadline across all events, even during negotiation.
+                # Keep one deadline across all events and partial messages.
                 deadline = monotonic() + timeout
                 while True:
                     remaining = deadline - monotonic()
                     if remaining <= 0:
                         raise TimeoutError("QMP timed out")
-                    client.settimeout(remaining)
-                    line = stream.readline()
-                    if not line:
-                        raise RuntimeError("QMP disconnected before replying")
-                    message = json.loads(line)
+                    end = pending.find(b"\n")
+                    if end < 0:
+                        # read1 issues at most one socket read per timeout.
+                        client.settimeout(remaining)
+                        chunk = stream.read1(8192)
+                        if not chunk:
+                            raise RuntimeError("QMP disconnected before replying")
+                        pending.extend(chunk)
+                        continue
+                    message = json.loads(pending[:end])
+                    del pending[:end + 1]
                     if "event" not in message:
                         return message
 

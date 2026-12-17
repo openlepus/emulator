@@ -43,7 +43,10 @@ def command(args):
         case ["leds"]:
             return "qom-get", {"path": "/machine", "property": "led-state"}
         case ["link", name, ("up" | "down") as value] if name in BOARD["ports"]:
-            return "set_link", {"name": name, "up": value == "up"}
+            # Change the switch port only. Forcing a listening stream backend
+            # up lets QEMU try to send frames before a peer has connected.
+            port = BOARD["ports"].index(name)
+            return "set_link", {"name": f"mtk-eth.{port}", "up": value == "up"}
         case ["button", ("reset" | "wps") as name, ("up" | "down") as value]:
             return "qom-set", {
                 "path": "/machine/pinctrl", "property": name + "-button", "value": value == "down",
@@ -109,23 +112,55 @@ def attach(stack, kind, path, persist, identities):
     return fd, drive
 
 
-def foreground(args, directory, fds):
-    def interrupt(signum, frame):
-        raise KeyboardInterrupt
+def foreground(args, socket_dir, fds):
+    cancelled = False
+    waiting = False
 
-    env = {**os.environ, "TMPDIR": str(directory)}
-    with subprocess.Popen(args, cwd=directory, env=env, pass_fds=fds) as vm:
+    def interrupt(signum, frame):
+        # Popen may have started QEMU without returning its handle yet.
+        # Defer cancellation until the child and directory can be cleaned up.
+        nonlocal cancelled
+        if not cancelled:
+            cancelled = True
+            if waiting:
+                raise KeyboardInterrupt
+
+    with ExitStack() as stack:
         for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
-            signal.signal(sig, interrupt)
+            previous = signal.signal(sig, interrupt)
+            stack.callback(signal.signal, sig, previous)
+
+        if socket_dir:
+            directory = Path(socket_dir).absolute()
+            directory.mkdir(mode=0o700)
+        else:
+            directory = Path(tempfile.mkdtemp(prefix="r3-")).absolute()
+        stack.callback(directory.rmdir)
+        for name in ["qmp", *BOARD["ports"]]:
+            path = directory / (name + ".sock")
+            if len(os.fsencode(path)) > 107:
+                raise ValueError("Use a shorter --socket-dir path for Linux Unix sockets")
+            stack.callback(path.unlink, missing_ok=True)
+        print("BPI-R3 socket directory", directory, file=sys.stderr)
+        if cancelled:
+            return 1
+
+        env = {**os.environ, "TMPDIR": str(directory)}
+        vm = stack.enter_context(subprocess.Popen(args, cwd=directory, env=env, pass_fds=fds))
         try:
-            return vm.wait()
+            waiting = True
+            if not cancelled:
+                return vm.wait()
         except KeyboardInterrupt:
-            vm.terminate()
-            try:
-                return vm.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                vm.kill()
-                return 1
+            pass
+        finally:
+            waiting = False
+        vm.terminate()
+        try:
+            return vm.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            vm.kill()
+            return 1
 
 
 def launch(argv):
@@ -151,19 +186,7 @@ def launch(argv):
             args.extend(["-drive", drive])
             fds.append(fd)
 
-        if options.get("socket_dir"):
-            directory = Path(options["socket_dir"]).absolute()
-            directory.mkdir(mode=0o700)
-        else:
-            directory = Path(tempfile.mkdtemp(prefix="r3-")).absolute()
-        stack.callback(directory.rmdir)
-        for name in ["qmp", *BOARD["ports"]]:
-            path = directory / (name + ".sock")
-            if len(os.fsencode(path)) > 107:
-                raise ValueError("Use a shorter --socket-dir path for Linux Unix sockets")
-            stack.callback(path.unlink, missing_ok=True)
-        print("BPI-R3 socket directory", directory, file=sys.stderr)
-        return foreground(args, directory, fds)
+        return foreground(args, options.get("socket_dir"), fds)
 
 
 def main(argv):
