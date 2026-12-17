@@ -101,6 +101,7 @@ shutil.copyfile(root / 'download', sys.argv[sys.argv.index('-o') + 1])
         (tree / "qemu-patches/test.patch").write_text("fixture")
         script(self.bin / "git", "pass")
         script(self.bin / "ninja", """
+assert os.environ["PYTHONHASHSEED"] == "0"
 with (Path(os.environ['ROOT']) / 'jobs').open('a') as f:
     print(next(arg for arg in sys.argv if arg.startswith('-j')), file=f)
 """)
@@ -117,7 +118,7 @@ else:
             tar.add(tree, arcname="fixture")
         digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
         self.lock.write_text(re.sub(r"(?m)^[0-9a-f]{64}", digest, self.pins))
-        self.invoke("--jobs", "2", "bpi-r3")
+        self.invoke("--jobs", "2", "bpi-r3", PYTHONHASHSEED="99")
         self.assertIn("Verified cached", self.invoke("bpi-r3").stdout)
         binary = self.output / BINARY
         script(binary, "Path(os.environ['ROOT'], 'untrusted-ran').touch()")

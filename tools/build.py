@@ -162,7 +162,11 @@ def compile_qemu(stage: Path, inputs: list[Source], jobs: int) -> Path:
         ],
         cwd=out, env=env, check=True,
     )
-    subprocess.run(["ninja", "-C", out, f"-j{jobs}", BINARY], check=True)
+    # decodetree.py iterates sets when emitting ARM instruction fields.
+    # Stabilize their order across clean builds with the same toolchain.
+    subprocess.run(
+        ["ninja", "-C", out, f"-j{jobs}", BINARY], check=True, env=dict(env, PYTHONHASHSEED="0")
+    )
     return out / BINARY
 
 

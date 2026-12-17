@@ -18,6 +18,8 @@ The first build fetches the [pinned tarballs](../sources/qemu.sha256). Each down
 
 The [source bundle](releases.md#rebuild-the-corresponding-source) supplies its own inputs under `sources/vendor`. A missing or corrupt file in this directory fails the build. In a checkout the packager verifies the upstream downloads, filters QEMU and router-emulator, then checks the [distribution lock](../sources/bundle.sha256). Uncompressed inner tar archives give these two inputs stable identities across gzip implementations. The outer source bundle compresses them together.
 
+The build fixes Python's hash seed for QEMU's ARM decoder generator. CI rebuilds the packaged sources with the same Ubuntu toolchain and compares the executable SHA-256 against `BUILD-INFO`. Different compiler or dependency versions may still produce different executables.
+
 The cache checks the executable digest, build inputs and machine options. CI also keys on the runner and host dependency versions. A checksum error should trigger inspection of the exact pinned source and cache entry. Do not regenerate a lock from an unverified download.
 
 ## Updating inputs

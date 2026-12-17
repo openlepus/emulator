@@ -143,6 +143,8 @@ jobs:
           ln -s /usr/bin/false "$RUNNER_TEMP/no-download/wget"
           export PATH="$RUNNER_TEMP/no-download:$PATH"
           JOBS=$(nproc) python3 tools/build.py bpi-r3
+          digest=$(sha256sum build/bpi-r3/qemu-system-aarch64)
+          grep -Fx "binary_sha256=${digest%% *}" BUILD-INFO
           python3 -m unittest discover -s tests -v
 
   publish:
