@@ -29,14 +29,14 @@ diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
      BlockBackend *mmc;          /* eMMC boot0 + boot1 + user area, or raw SD */
 @@ -443,7 +445,7 @@
  
- static void flash_read(RouterState *b, uint64_t off, void *buf, size_t len)
+ static bool flash_read(RouterState *b, uint64_t off, void *buf, size_t len)
  {
 -    if (b->mmc) {
 +    if (b->boot_type == CHIP_SD || b->boot_type == CHIP_EMMC) {
          if (blk_pread(b->mmc, off, len, buf, 0) < 0) {
+             /* Header probes treat unreadable bytes as erased flash. */
              memset(buf, 0xff, len);
-         }
-@@ -463,10 +465,10 @@
+@@ -466,10 +468,10 @@
      g_autofree uint8_t *img = NULL;
  
      /* BPI-R3 SD media reserve LBA 0..33 for the protective MBR and GPT. */
@@ -49,7 +49,7 @@ diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
          if (memcmp(hdr, "SDMMC_BOOT", 10)) {
              error_report("BROM: missing SDMMC_BOOT at LBA 34");
              return false;
-@@ -481,7 +483,7 @@
+@@ -484,7 +486,7 @@
          gfh_off += start;
          flash_read(b, gfh_off, gfh, sizeof(gfh));
          found = ldl_le_p(gfh) == GFH_MAGIC && !memcmp(gfh + 8, "FILE_INFO", 9);
@@ -58,7 +58,7 @@ diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
          /* eMMC boot partition: "EMMC_BOOT" + BRLYT, GFH after them */
          if (memcmp(hdr, "EMMC_BOOT", 9) != 0) {
              error_report("BROM: no eMMC boot header (\"EMMC_BOOT\") in boot "
-@@ -546,7 +548,8 @@
+@@ -552,7 +554,8 @@
      *entry = load + jump;
      info_report("BROM: %s boot, BL2 at 0x%x -> 0x%x (%u bytes), "
                  "jump to 0x%" PRIx64,
@@ -68,7 +68,7 @@ diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
                  b->flash_nor ? "SPI-NOR" : "SPI-NAND", gfh_off,
                  load, total, *entry);
      return true;
-@@ -916,6 +919,49 @@
+@@ -922,6 +925,49 @@
  }
  
  /*
@@ -118,7 +118,7 @@ diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
   * The flash chips: flash-type (default nand) with flash-id / flash-mb /
   * flash-uid, and with any flash2-* option the second chip of SPI-NOR +
   * SPI-NAND boards, of the other type
-@@ -933,7 +979,10 @@
+@@ -939,7 +985,10 @@
          error_report("flash-type=sd requires the MT7986 machine");
          exit(1);
      }
@@ -130,7 +130,7 @@ diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
          if (b->flash_id || b->flash_mb || b->flash_uid ||
              b->flash2_id || b->flash2_mb || b->flash2_uid) {
              error_report("MSDC takes no flash-* / flash2-* options");
-@@ -985,7 +1034,7 @@
+@@ -991,7 +1040,7 @@
          exit(1);
      }
      router_flash_config(b);
@@ -139,7 +139,7 @@ diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
          b->nand_mb != 128 && b->nand_mb != 256 && b->nand_mb != 512) {
          error_report("a SPI-NAND has 128, 256 or 512 MB (flash-mb)");
          exit(1);
-@@ -1099,7 +1148,9 @@
+@@ -1105,7 +1154,9 @@
  
      if (b->flash_emmc || b->flash_sd) {
          create_mmc(b);
@@ -150,7 +150,7 @@ diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
      }
      dinfo = drive_get(IF_MTD, 0, 0);
      if (b->flash_nor || b->nor_nand) {
-@@ -1218,6 +1269,17 @@
+@@ -1224,6 +1275,17 @@
      qdev_prop_set_bit(pinctrl, "reset-active-high", b->reset_active_high);
      qdev_prop_set_bit(pinctrl, "wps-active-high", b->wps_active_high);
      qdev_prop_set_uint32(pinctrl, "npins", b->soc->npins);
@@ -168,7 +168,7 @@ diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
      if (b->soc->chip_id == 0x7987) {
          /*
           * boot strap: [8] DDR4 (read by "comb" BL2s for the DRAM type),
-@@ -1726,6 +1788,10 @@
+@@ -1732,6 +1794,10 @@
      ADD_STR("flash-type", flash_type,
          "Boot flash: nand (SPI-NAND on SPI0, default), nor (SPI-NOR on SPI2, "
          "MT7986: SPI0), emmc or sd (MT7986 only); use -drive if=sd for MSDC0");

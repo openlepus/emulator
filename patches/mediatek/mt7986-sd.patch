@@ -5,7 +5,7 @@ Adapted by OpenLepus contributors on 2026-12-18 for router-emulator 6308a77.
 Preserve the license of filogic_router.c and flash_chips.h.
 
 diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
-index c221f49..c791162 100644
+index c221f49..ecca4c9 100644
 --- a/hw/arm/filogic/filogic_router.c
 +++ b/hw/arm/filogic/filogic_router.c
 @@ -275,8 +275,9 @@ struct RouterState {
@@ -19,19 +19,32 @@ index c221f49..c791162 100644
      uint32_t nor_mb;            /* NOR size */
      char *nor_id;               /* JEDEC ID, 6 hex digits */
      char *nor_uid;              /* unique ID, as Cudy firmware shows it */
-@@ -442,9 +443,8 @@ void filogic_cpu_power_on(int cpu, uint64_t entry)
+@@ -440,18 +441,20 @@ void filogic_cpu_power_on(int cpu, uint64_t entry)
+  */
+ #define GFH_MAGIC 0x014d4d4d   /* "MMM" + version 1 */
 
- static void flash_read(RouterState *b, uint64_t off, void *buf, size_t len)
+-static void flash_read(RouterState *b, uint64_t off, void *buf, size_t len)
++static bool flash_read(RouterState *b, uint64_t off, void *buf, size_t len)
  {
 -    if (b->emmc) {
 -        /* boot partition 0 (the image starts with boot0, boot1) */
 -        if (blk_pread(b->emmc, off, len, buf, 0) < 0) {
 +    if (b->mmc) {
 +        if (blk_pread(b->mmc, off, len, buf, 0) < 0) {
++            /* Header probes treat unreadable bytes as erased flash. */
              memset(buf, 0xff, len);
++            return false;
          }
      } else if (b->flash_nor) {
-@@ -462,8 +462,26 @@ static bool brom_load_bl2(RouterState *b, uint64_t *entry)
+         spinor_read(b->nor, off, buf, len);
+     } else {
+         spinand_read_logical(b->nand, off, buf, len);
+     }
++    return true;
+ }
+
+ static bool brom_load_bl2(RouterState *b, uint64_t *entry)
+@@ -462,8 +465,26 @@ static bool brom_load_bl2(RouterState *b, uint64_t *entry)
      bool found = false;
      g_autofree uint8_t *img = NULL;
 
@@ -60,7 +73,17 @@ index c221f49..c791162 100644
          /* eMMC boot partition: "EMMC_BOOT" + BRLYT, GFH after them */
          if (memcmp(hdr, "EMMC_BOOT", 9) != 0) {
              error_report("BROM: no eMMC boot header (\"EMMC_BOOT\") in boot "
-@@ -528,7 +546,8 @@ static bool brom_load_bl2(RouterState *b, uint64_t *entry)
+@@ -522,13 +543,17 @@ static bool brom_load_bl2(RouterState *b, uint64_t *entry)
+         return false;
+     }
+     img = g_malloc(total);
+-    flash_read(b, gfh_off, img, total);
++    if (!flash_read(b, gfh_off, img, total)) {
++        error_report("BROM: failed to read BL2 image");
++        return false;
++    }
+     address_space_write(&address_space_memory, load, MEMTXATTRS_UNSPECIFIED,
+                         img, total);
      *entry = load + jump;
      info_report("BROM: %s boot, BL2 at 0x%x -> 0x%x (%u bytes), "
                  "jump to 0x%" PRIx64,
@@ -70,7 +93,7 @@ index c221f49..c791162 100644
                  load, total, *entry);
      return true;
  }
-@@ -702,11 +721,11 @@ static DeviceState *create_spim(RouterState *b, hwaddr base, int irq)
+@@ -702,11 +727,11 @@ static DeviceState *create_spim(RouterState *b, hwaddr base, int irq)
  }
 
  /*
@@ -84,7 +107,7 @@ index c221f49..c791162 100644
  {
      DeviceState *msdc, *card;
      DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
-@@ -718,7 +737,10 @@ static void create_emmc(RouterState *b)
+@@ -718,7 +743,10 @@ static void create_emmc(RouterState *b)
      sysbus_connect_irq(SYS_BUS_DEVICE(msdc), 0, spi_irq(b, 143));
 
      if (dinfo) {
@@ -96,7 +119,7 @@ index c221f49..c791162 100644
      } else if (b->dump_dir) {
          g_autoptr(GDir) dir = g_dir_open(b->dump_dir, 0, NULL);
          const char *name;
-@@ -736,8 +758,8 @@ static void create_emmc(RouterState *b)
+@@ -736,8 +764,8 @@ static void create_emmc(RouterState *b)
          }
          QDict *opts = qdict_new();
          qdict_put_str(opts, "driver", "raw");
@@ -107,7 +130,7 @@ index c221f49..c791162 100644
              error_reportf_err(err, "eMMC image %s: ", path);
              exit(1);
          }
-@@ -747,11 +769,13 @@ static void create_emmc(RouterState *b)
+@@ -747,11 +775,13 @@ static void create_emmc(RouterState *b)
                       "DIR/*.img, or -drive if=sd,format=raw,file=IMG)");
          exit(1);
      }
@@ -126,7 +149,7 @@ index c221f49..c791162 100644
      qdev_realize_and_unref(card, qdev_get_child_bus(msdc, "sd-bus"),
                             &error_fatal);
  }
-@@ -900,17 +924,23 @@ static void router_flash_config(RouterState *b)
+@@ -900,17 +930,23 @@ static void router_flash_config(RouterState *b)
  {
      int type = b->flash_type ? flash_chip_type(b->flash_type) : CHIP_NAND;
 
@@ -155,7 +178,7 @@ index c221f49..c791162 100644
          return;
      }
      b->flash_nor = type == CHIP_NOR;
-@@ -955,7 +985,7 @@ static void router_init(MachineState *machine)
+@@ -955,7 +991,7 @@ static void router_init(MachineState *machine)
          exit(1);
      }
      router_flash_config(b);
@@ -164,7 +187,7 @@ index c221f49..c791162 100644
          b->nand_mb != 128 && b->nand_mb != 256 && b->nand_mb != 512) {
          error_report("a SPI-NAND has 128, 256 or 512 MB (flash-mb)");
          exit(1);
-@@ -1067,8 +1097,8 @@ static void router_init(MachineState *machine)
+@@ -1067,8 +1103,8 @@ static void router_init(MachineState *machine)
                               spi_irq_no[i]);
      }
 
@@ -175,7 +198,7 @@ index c221f49..c791162 100644
          goto flash_done;
      }
      dinfo = drive_get(IF_MTD, 0, 0);
-@@ -1695,8 +1725,7 @@ static void router_class_init(ObjectClass *oc, const void *data)
+@@ -1695,8 +1731,7 @@ static void router_class_init(ObjectClass *oc, const void *data)
          "the *.img image");
      ADD_STR("flash-type", flash_type,
          "Boot flash: nand (SPI-NAND on SPI0, default), nor (SPI-NOR on SPI2, "

@@ -4,7 +4,7 @@ import subprocess
 import unittest
 
 from board_lab import (
-    MARKER, ROOT, device_types, media, monitor, probe_offset, read_word, run_vm, sandbox,
+    GFH_OFFSET, MARKER, ROOT, device_types, media, monitor, probe_offset, read_word, run_vm, sandbox,
 )
 
 
@@ -49,6 +49,20 @@ class StorageTests(unittest.TestCase):
                     # Neither device should supply a BL2 to SRAM.
                     with monitor(sockets) as send:
                         self.assertEqual(read_word(send, 0x200000), 0)
+
+    def test_truncated_sd_bl2_does_not_install_a_jump(self):
+        directory = sandbox(self)
+        sd = media(directory, "sd")
+        # Keep both headers valid but let the declared BL2 extend past the card.
+        with sd.open("r+b") as image:
+            image.seek(GFH_OFFSET["sd"] + 0x20)
+            image.write((96 * 1024).to_bytes(4, "little"))
+            image.truncate(32 * 1024)
+        args = ["--boot", "sd", "--sd", sd]
+        with run_vm(directory, args) as (sockets, _, diagnostic), monitor(sockets) as send:
+            self.assertEqual(read_word(send, 0x10), 0)  # BootROM jump target
+            self.assertEqual(read_word(send, 0x200000), 0)  # BL2 load address
+            diagnostic("BROM: failed to read BL2 image")
 
     def check_straps(self, send, boot):
         # OpenWrt U-Boot chooses /chosen/rootdisk from GPIO BOOTSTRAP[9:8].
