@@ -6,6 +6,10 @@ AI agents developed all of the original work in this repository, including the e
 
 Build and test a virtual Banana Pi BPI-R3 on Linux x86-64. The board combines QEMU 10.1.0, the ARM device models from [router-emulator](https://github.com/stavultras/router-emulator) and OpenLepus patches for microSD boot and simultaneous SPI and MMC storage. The [OpenLepus OS](https://github.com/openlepus/openlepus) checkout is optional.
 
+## Release artifacts
+
+Each [published version](https://github.com/openlepus/emulator/releases) pairs the Linux x86-64 runtime with matching source and SHA-256 checksums. See [installation and verification](docs/releases.md). OpenLepus OS may adopt a version only after publication. Development builds and CI artifacts are for emulator validation.
+
 ## Build and test
 
 Use the [development guide](docs/development.md) for host packages. Build and control scripts use the Python standard library. Run these commands from the repository root. The tests generate disposable images and require no router firmware.

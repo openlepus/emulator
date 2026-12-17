@@ -17,7 +17,7 @@ The estimates assume one engineer familiar with QEMU and Linux, reuse of the exi
 
 ## Review order
 
-M0 and M1 deliver a usable wired board. Keep the existing consumer tests available during the cutover. Review the isolated boot and LAN results against [the original experiment](https://github.com/openlepus/openlepus/pull/157). M2 adds the storage combinations before modeling failure during installation. M4 can start as soon as a recoverable physical board is available. M5 requires a separate release decision.
+M0 and M1 deliver the virtual board and checks. Keep the current OpenLepus implementation until the [M2 release](releases.md) is published. Then complete the downstream cutover in #8. Review the isolated boot and LAN results against [the original experiment](https://github.com/openlepus/openlepus/pull/157). M2 adds the storage combinations before modeling failure during installation. M4 can start as soon as a recoverable physical board is available. M5 requires a separate release decision.
 
 ### M0 · Reproducible builds
 
@@ -31,12 +31,13 @@ M0 and M1 deliver a usable wired board. Keep the existing consumer tests availab
 - [EMU-05 · Define the standard Banana Pi BPI-R3 profile](https://github.com/openlepus/emulator/issues/5). Make the baseline board topology explicit and reproducible.
 - [EMU-06 · Provide isolated launch and board controls](https://github.com/openlepus/emulator/issues/6). Offer a discoverable board interface for developers and tests.
 - [EMU-07 · Run repeatable model checks in CI](https://github.com/openlepus/emulator/issues/7). Exercise device creation, control and storage independently of private firmware.
-- [EMU-08 · Use the pinned emulator from OpenLepus](https://github.com/openlepus/emulator/issues/8). Replace the integrated build after demonstrating parity with openlepus/openlepus#157.
+- [EMU-08 · Use a published emulator release in OpenLepus](https://github.com/openlepus/emulator/issues/8). Wait for a stable release, pin the published runtime and verify parity with openlepus/openlepus#157.
 
 ### M2 · Boot media selection
 
 - [EMU-09 · Separate BPI-R3 boot selection from attached media](https://github.com/openlepus/emulator/issues/9). Connect one MMC device and one SPI device concurrently on MT7986.
 - [EMU-10 · Exercise storage combinations and persistence](https://github.com/openlepus/emulator/issues/10). Verify the R3 storage selections with independent images for both buses.
+- [EMU-14 · Deliver versioned release artifacts](https://github.com/openlepus/emulator/issues/15). Verify the Linux runtime, corresponding source and checksums. Publish after merge and maintainer approval, before the OpenLepus migration.
 
 ### M3 · Installation and recovery
 

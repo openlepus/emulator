@@ -133,6 +133,8 @@ def compile_qemu(stage: Path, inputs: list[Source], jobs: int) -> Path:
 
     out = stage / "out"
     out.mkdir()
+    # Keep absolute checkout and temporary directory names out of __FILE__.
+    env["CFLAGS"] = (os.environ.get("CFLAGS", "") + f" -ffile-prefix-map={stage}=.").strip()
     subprocess.run(
         [
             "../qemu/configure", "--target-list=aarch64-softmmu", "--disable-download",
@@ -141,7 +143,7 @@ def compile_qemu(stage: Path, inputs: list[Source], jobs: int) -> Path:
             "--enable-fdt=system", "--disable-docs", "--disable-werror",
             "--disable-debug-info", "--disable-tools",
         ],
-        cwd=out, check=True,
+        cwd=out, env=env, check=True,
     )
     subprocess.run(["ninja", "-C", out, f"-j{jobs}", BINARY], check=True)
     return out / BINARY

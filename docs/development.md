@@ -22,5 +22,5 @@ The cache checks the executable digest, build inputs and machine options. CI als
 
 1. Check the upstream changes, supported machine options, license and authorship. Review all changes under the two selected ARM subtrees. Review patch applicability in order.
 2. Change the archive revision and verified digest together. Update [third-party notices](../THIRD_PARTY_NOTICES.md) and the model inventory. Preserve the dates and provenance of modifications.
-3. Use an empty build root. Test both cold build and cache reuse. Run the board tests and check the downstream system against the candidate commit before changing the consumer pin.
+3. Use an empty build root. Test both cold build and cache reuse. Check the board and packaged runtime independently. After a [stable release](releases.md), validate the downstream system against the published archive.
 4. Preserve the previous consumer pin for rollback. Share test results without disclosing images, console logs or device identities.
