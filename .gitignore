@@ -1,0 +1,8 @@
+/build/
+/.local/
+__pycache__/
+*.py[cod]
+*.img
+*.qcow2
+*.raw
+*.log

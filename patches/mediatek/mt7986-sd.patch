@@ -1,0 +1,216 @@
+Subject: [PATCH] hw/arm/filogic: boot an MT7986 from a BPI-R3 microSD card
+SPDX-License-Identifier: GPL-2.0-or-later
+Original change by Lu, Jun on 2026-12-17, openlepus/openlepus ce0babb.
+Adapted by OpenLepus contributors on 2026-12-18 for router-emulator 6308a77.
+Preserve the license of filogic_router.c and flash_chips.h.
+
+diff --git a/hw/arm/filogic/filogic_router.c b/hw/arm/filogic/filogic_router.c
+index c221f49..c791162 100644
+--- a/hw/arm/filogic/filogic_router.c
++++ b/hw/arm/filogic/filogic_router.c
+@@ -275,8 +275,9 @@ struct RouterState {
+     bool flash_nor;             /* boot flash: SPI-NOR on SPI2 */
+     bool nor_nand;              /* SPI-NOR and SPI-NAND (dump-dir/nand) */
+     bool flash_emmc;            /* boot flash: eMMC on MSDC0 */
++    bool flash_sd;              /* OpenLepus 2026-12-18: SD on MSDC0 */
+     uint32_t emmc_boot_mb;      /* size of each eMMC boot partition */
+-    BlockBackend *emmc;         /* eMMC image: boot0, boot1, user area */
++    BlockBackend *mmc;          /* eMMC boot0 + boot1 + user area, or raw SD */
+     uint32_t nor_mb;            /* NOR size */
+     char *nor_id;               /* JEDEC ID, 6 hex digits */
+     char *nor_uid;              /* unique ID, as Cudy firmware shows it */
+@@ -442,9 +443,8 @@ void filogic_cpu_power_on(int cpu, uint64_t entry)
+
+ static void flash_read(RouterState *b, uint64_t off, void *buf, size_t len)
+ {
+-    if (b->emmc) {
+-        /* boot partition 0 (the image starts with boot0, boot1) */
+-        if (blk_pread(b->emmc, off, len, buf, 0) < 0) {
++    if (b->mmc) {
++        if (blk_pread(b->mmc, off, len, buf, 0) < 0) {
+             memset(buf, 0xff, len);
+         }
+     } else if (b->flash_nor) {
+@@ -462,8 +462,26 @@ static bool brom_load_bl2(RouterState *b, uint64_t *entry)
+     bool found = false;
+     g_autofree uint8_t *img = NULL;
+
+-    flash_read(b, 0, hdr, sizeof(hdr));
+-    if (b->emmc) {
++    /* BPI-R3 SD media reserve LBA 0..33 for the protective MBR and GPT. */
++    uint32_t start = b->flash_sd ? 34 * 512 : 0;
++
++    flash_read(b, start, hdr, sizeof(hdr));
++    if (b->flash_sd) {
++        if (memcmp(hdr, "SDMMC_BOOT", 10)) {
++            error_report("BROM: missing SDMMC_BOOT at LBA 34");
++            return false;
++        }
++        flash_read(b, start + 512, hdr, sizeof(hdr));
++        gfh_off = ldl_le_p(hdr + 12);
++        if (memcmp(hdr, "BRLYT", 5) || gfh_off < 1024 ||
++            gfh_off >= 0x4000 || gfh_off % 512) {
++            error_report("BROM: invalid SD layout");
++            return false;
++        }
++        gfh_off += start;
++        flash_read(b, gfh_off, gfh, sizeof(gfh));
++        found = ldl_le_p(gfh) == GFH_MAGIC && !memcmp(gfh + 8, "FILE_INFO", 9);
++    } else if (b->flash_emmc) {
+         /* eMMC boot partition: "EMMC_BOOT" + BRLYT, GFH after them */
+         if (memcmp(hdr, "EMMC_BOOT", 9) != 0) {
+             error_report("BROM: no eMMC boot header (\"EMMC_BOOT\") in boot "
+@@ -528,7 +546,8 @@ static bool brom_load_bl2(RouterState *b, uint64_t *entry)
+     *entry = load + jump;
+     info_report("BROM: %s boot, BL2 at 0x%x -> 0x%x (%u bytes), "
+                 "jump to 0x%" PRIx64,
+-                b->emmc ? "eMMC" : b->flash_nor ? "SPI-NOR" : "SPI-NAND", gfh_off,
++                b->flash_sd ? "SD" : b->flash_emmc ? "eMMC" :
++                b->flash_nor ? "SPI-NOR" : "SPI-NAND", gfh_off,
+                 load, total, *entry);
+     return true;
+ }
+@@ -702,11 +721,11 @@ static DeviceState *create_spim(RouterState *b, hwaddr base, int irq)
+ }
+
+ /*
+- * eMMC on MSDC0 (0x11230000, SPI 143): one raw image holding boot0, boot1
++ * MSDC0 (0x11230000, SPI 143) carries a raw SD card or eMMC boot0, boot1
+  * (emmc-boot MB each) and the user area, size a power of 2.  From
+  * -drive if=sd, or the first *.img file of the flash folder.
+  */
+-static void create_emmc(RouterState *b)
++static void create_mmc(RouterState *b)
+ {
+     DeviceState *msdc, *card;
+     DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
+@@ -718,7 +737,10 @@ static void create_emmc(RouterState *b)
+     sysbus_connect_irq(SYS_BUS_DEVICE(msdc), 0, spi_irq(b, 143));
+
+     if (dinfo) {
+-        b->emmc = blk_by_legacy_dinfo(dinfo);
++        b->mmc = blk_by_legacy_dinfo(dinfo);
++    } else if (b->flash_sd) {
++        error_report("flash-type=sd requires -drive if=sd,format=raw,file=IMG");
++        exit(1);
+     } else if (b->dump_dir) {
+         g_autoptr(GDir) dir = g_dir_open(b->dump_dir, 0, NULL);
+         const char *name;
+@@ -736,8 +758,8 @@ static void create_emmc(RouterState *b)
+         }
+         QDict *opts = qdict_new();
+         qdict_put_str(opts, "driver", "raw");
+-        b->emmc = blk_new_open(path, NULL, opts, BDRV_O_RDWR, &err);
+-        if (!b->emmc) {
++        b->mmc = blk_new_open(path, NULL, opts, BDRV_O_RDWR, &err);
++        if (!b->mmc) {
+             error_reportf_err(err, "eMMC image %s: ", path);
+             exit(1);
+         }
+@@ -747,11 +769,13 @@ static void create_emmc(RouterState *b)
+                      "DIR/*.img, or -drive if=sd,format=raw,file=IMG)");
+         exit(1);
+     }
+-    card = qdev_new(TYPE_EMMC);
+-    qdev_prop_set_uint64(card, "boot-partition-size",
+-                         (uint64_t)b->emmc_boot_mb * MiB);
+-    qdev_prop_set_uint8(card, "boot-config", 1 << 3);  /* boot from boot0 */
+-    qdev_prop_set_drive_err(card, "drive", b->emmc, &error_fatal);
++    card = qdev_new(b->flash_sd ? TYPE_SD_CARD : TYPE_EMMC);
++    if (b->flash_emmc) {
++        qdev_prop_set_uint64(card, "boot-partition-size",
++                             (uint64_t)b->emmc_boot_mb * MiB);
++        qdev_prop_set_uint8(card, "boot-config", 1 << 3);  /* boot from boot0 */
++    }
++    qdev_prop_set_drive_err(card, "drive", b->mmc, &error_fatal);
+     qdev_realize_and_unref(card, qdev_get_child_bus(msdc, "sd-bus"),
+                            &error_fatal);
+ }
+@@ -900,17 +924,23 @@ static void router_flash_config(RouterState *b)
+ {
+     int type = b->flash_type ? flash_chip_type(b->flash_type) : CHIP_NAND;
+
+-    if (type != CHIP_NOR && type != CHIP_NAND && type != CHIP_EMMC) {
+-        error_report("flash-type must be nand, nor or emmc");
++    if (type != CHIP_NOR && type != CHIP_NAND && type != CHIP_EMMC &&
++        type != CHIP_SD) {
++        error_report("flash-type must be nand, nor, emmc or sd");
+         exit(1);
+     }
+-    if (type == CHIP_EMMC) {
++    if (type == CHIP_SD && b->soc->chip_id != 0x7986) {
++        error_report("flash-type=sd requires the MT7986 machine");
++        exit(1);
++    }
++    if (type == CHIP_EMMC || type == CHIP_SD) {
+         if (b->flash_id || b->flash_mb || b->flash_uid ||
+             b->flash2_id || b->flash2_mb || b->flash2_uid) {
+-            error_report("flash-type=emmc takes no flash-* / flash2-* options");
++            error_report("MSDC takes no flash-* / flash2-* options");
+             exit(1);
+         }
+-        b->flash_emmc = true;
++        b->flash_emmc = type == CHIP_EMMC;
++        b->flash_sd = type == CHIP_SD;
+         return;
+     }
+     b->flash_nor = type == CHIP_NOR;
+@@ -955,7 +985,7 @@ static void router_init(MachineState *machine)
+         exit(1);
+     }
+     router_flash_config(b);
+-    if ((!b->flash_nor || b->nor_nand) && !b->flash_emmc &&
++    if ((!b->flash_nor || b->nor_nand) && !b->flash_emmc && !b->flash_sd &&
+         b->nand_mb != 128 && b->nand_mb != 256 && b->nand_mb != 512) {
+         error_report("a SPI-NAND has 128, 256 or 512 MB (flash-mb)");
+         exit(1);
+@@ -1067,8 +1097,8 @@ static void router_init(MachineState *machine)
+                              spi_irq_no[i]);
+     }
+
+-    if (b->flash_emmc) {
+-        create_emmc(b);
++    if (b->flash_emmc || b->flash_sd) {
++        create_mmc(b);
+         goto flash_done;
+     }
+     dinfo = drive_get(IF_MTD, 0, 0);
+@@ -1695,8 +1725,7 @@ static void router_class_init(ObjectClass *oc, const void *data)
+         "the *.img image");
+     ADD_STR("flash-type", flash_type,
+         "Boot flash: nand (SPI-NAND on SPI0, default), nor (SPI-NOR on SPI2, "
+-        "MT7986: SPI0) or emmc (eMMC on MSDC0); dump-dir / -drive if=mtd "
+-        "(if=sd for eMMC) give its contents");
++        "MT7986: SPI0), emmc or sd (MT7986 only); use -drive if=sd for MSDC0");
+     {
+         g_autofree char *nand = flash_chip_list(CHIP_NAND);
+         g_autofree char *nor = flash_chip_list(CHIP_NOR);
+diff --git a/hw/arm/filogic/flash_chips.h b/hw/arm/filogic/flash_chips.h
+index e28d35b..4dedf26 100644
+--- a/hw/arm/filogic/flash_chips.h
++++ b/hw/arm/filogic/flash_chips.h
+@@ -18,6 +18,7 @@ typedef enum FlashChipType {
+     CHIP_NAND,                  /* SPI-NAND */
+     CHIP_PARALLEL_NAND,         /* MT7621 NFI */
+     CHIP_EMMC,
++    CHIP_SD,                    /* OpenLepus 2026-12-18: microSD boot */
+ } FlashChipType;
+
+ static const char *const flash_chip_type_names[] = {
+@@ -25,6 +26,7 @@ static const char *const flash_chip_type_names[] = {
+     [CHIP_NAND] = "nand",
+     [CHIP_PARALLEL_NAND] = "parallel-nand",
+     [CHIP_EMMC] = "emmc",
++    [CHIP_SD] = "sd",
+ };
+
+ static const struct FlashChip {
+@@ -45,7 +47,7 @@ static const struct FlashChip {
+     { CHIP_PARALLEL_NAND, "c2f18095", 128 },    /* Macronix MX30LF1G18AC */
+ };
+
+-/* "nor", "nand", "parallel-nand", "emmc" -> the type; -1: none of them */
++/* Resolve the boot medium by name, or return -1 for an unknown medium. */
+ static inline int flash_chip_type(const char *s)
+ {
+     for (int i = 0; i < ARRAY_SIZE(flash_chip_type_names); i++) {
