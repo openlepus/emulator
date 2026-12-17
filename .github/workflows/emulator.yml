@@ -1,0 +1,55 @@
+name: Virtual BPI-R3
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CC: clang-18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Identify the Linux toolchain
+        id: host
+        run: |
+          packages=(clang-18 libglib2.0-dev libslirp-dev libfdt-dev zlib1g-dev)
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            "${packages[@]}" ninja-build python3-venv pkg-config
+          digest=$(dpkg-query -W "${packages[@]}" libc6 | sha256sum)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Check source inventory and build tooling
+        run: |
+          python3 --version
+          python3 tests/test_inventory.py
+          python3 tests/test_build.py
+          python3 tools/run.py inspect bpi-r3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: qemu-src-v1-${{ hashFiles('sources/qemu.sha256') }}
+          path: build/bpi-r3/sources
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: mt7986-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.host.outputs.digest }}-${{ hashFiles('tools/build.py', 'sources/qemu.sha256', 'patches/mediatek/*.patch') }}
+          path: |
+            build/bpi-r3/qemu-system-aarch64
+            build/bpi-r3/qemu-system-aarch64.sha256
+      - name: Build and exercise the cache path
+        run: |
+          JOBS=$(nproc) python3 tools/build.py bpi-r3
+          python3 tools/build.py bpi-r3 | grep -F 'Verified cached'
+      - name: Test isolated devices and boot combinations
+        run: python3 -m unittest discover -s tests -v

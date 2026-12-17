@@ -1,0 +1,25 @@
+{
+  "id": "bpi-r3",
+  "machine": "mt7986-router",
+  "memoryMiB": 2048,
+  "cpus": 4,
+  "ports": ["wan", "lan0", "lan1", "lan2", "lan3"],
+  "options": {
+    "ddr": "ddr4",
+    "pan": "off",
+    "gmac0": "mt7531",
+    "gmac1": "none",
+    "switch-irq-gpio": 66,
+    "reset-gpio": 9,
+    "wps-gpio": 10,
+    "led1": "power: green gpio:69",
+    "led2": "status: blue gpio:86",
+    "usb-port": 3
+  },
+  "media": {
+    "sd": {"bus": "sd"},
+    "emmc": {"bus": "sd", "bootMiB": 4},
+    "nor": {"bus": "mtd", "flashId": "ef4019", "rawMiB": 32},
+    "nand": {"bus": "mtd", "flashId": "efaa21", "rawMiB": 132}
+  }
+}
